@@ -1,0 +1,40 @@
+# ─── Secrets ────────────────────────────────────────────────────
+.env
+*.key
+*.pem
+*.crt
+
+# ─── Python ─────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+env/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
+# ─── Node ────────────────────────────────────────────────────────
+node_modules/
+.next/
+out/
+npm-debug.log*
+yarn-debug.log*
+
+# ─── Docker volumes (local dev) ──────────────────────────────────
+postgres_data/
+redis_data/
+chroma_data/
+model_cache/
+
+# ─── IDE ─────────────────────────────────────────────────────────
+.vscode/settings.json
+.idea/
+*.swp
+*.DS_Store
