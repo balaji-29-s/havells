@@ -14,6 +14,7 @@ import structlog
 from langgraph.graph import StateGraph, END
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.health_score_service import recompute_product_health
 from app.agents.ingestion_agent import IngestionAgent
 from app.agents.metadata_agent import MetadataAgent
 from app.agents.theme_agent import ThemeAgent
@@ -81,7 +82,9 @@ class PipelineOrchestrator:
         workflow.add_edge("generate_embeddings", "compute_trends")
         workflow.add_edge("compute_trends", "score_impact")
         workflow.add_edge("score_impact", "generate_recommendations")
-        workflow.add_edge("generate_recommendations", END)
+        workflow.add_edge("generate_recommendations", "recompute_health")
+        workflow.add_node("recompute_health", self._run_health_score)
+        workflow.add_edge("recompute_health", END)
 
         return workflow.compile()
 
@@ -230,7 +233,14 @@ class PipelineOrchestrator:
             state["errors"].append(f"business_impact: {str(e)}")
         return state
 
-    async def _run_recommendations(self, state: PipelineState) -> PipelineState:
+    async def _run_health_score(self, state: PipelineState) -> PipelineState:
+        try:
+            score = await recompute_product_health(self.db, state["product_id"])
+            state["completed_stages"].append("health_score")
+            logger.info("pipeline.health_score_updated", score=score)
+        except Exception as e:
+            state["errors"].append(f"health_score: {str(e)}")
+        return state
         try:
             from app.agents.retrieval_agent import RetrievalAgent
             from app.schemas.query import QueryFilters

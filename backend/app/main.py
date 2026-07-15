@@ -19,7 +19,7 @@ from app.core.database import engine, Base
 from app.core.logging import configure_logging
 from app.core.redis_client import get_redis_client
 from app.core.vector_store import get_vector_store
-from app.api.v1 import reviews, query, dashboard, trends, themes, evidence, health, executive
+from app.api.v1 import reviews, query, dashboard, trends, themes, evidence, health, executive, products
 
 settings = get_settings()
 configure_logging(settings.log_level)
@@ -138,6 +138,7 @@ Transforms raw customer reviews into trustworthy, evidence-grounded business int
     app.include_router(evidence.router, prefix=api_prefix, tags=["Evidence"])
     app.include_router(health.router, prefix="", tags=["Health"])
     app.include_router(executive.router, prefix=api_prefix, tags=["Executive Summary"])
+    app.include_router(products.router, prefix=api_prefix, tags=["Products"])
 
     # ── Prometheus Metrics Endpoint ───────────────────────────────
     metrics_app = make_asgi_app()
