@@ -1,8 +1,6 @@
-version: "3.9"
-
 services:
   # ─────────────────────────────────────────────────────────────
-  # PostgreSQL — normalized analytics + metadata storage
+  # PostgreSQL
   # ─────────────────────────────────────────────────────────────
   postgres:
     image: postgres:16-alpine
@@ -26,7 +24,7 @@ services:
       - havells_net
 
   # ─────────────────────────────────────────────────────────────
-  # Redis — cache, session memory, pub/sub
+  # Redis
   # ─────────────────────────────────────────────────────────────
   redis:
     image: redis:7.2-alpine
@@ -46,16 +44,16 @@ services:
       - havells_net
 
   # ─────────────────────────────────────────────────────────────
-  # ChromaDB — vector store for embeddings
+  # ChromaDB
   # ─────────────────────────────────────────────────────────────
   chromadb:
-    image: chromadb/chroma:0.5.0
+    image: chromadb/chroma:latest
     container_name: havells_chromadb
     restart: unless-stopped
     environment:
-      - CHROMA_SERVER_AUTH_CREDENTIALS_PROVIDER=chromadb.auth.token.TokenConfigServerAuthCredentialsProvider
-      - CHROMA_SERVER_AUTH_CREDENTIALS=${CHROMA_AUTH_TOKEN:-chroma_secret}
-      - CHROMA_SERVER_AUTH_PROVIDER=chromadb.auth.token.TokenAuthServerProvider
+      - CHROMA_SERVER_AUTHN_PROVIDER=chromadb.auth.token_authn.TokenAuthenticationServerProvider
+      - CHROMA_SERVER_AUTHN_CREDENTIALS=${CHROMA_AUTH_TOKEN:-chroma_secret}
+      - IS_PERSISTENT=TRUE
     ports:
       - "8001:8000"
     volumes:
@@ -69,7 +67,7 @@ services:
       - havells_net
 
   # ─────────────────────────────────────────────────────────────
-  # Backend — FastAPI + LangGraph agents
+  # Backend — FastAPI + GPU (RTX 4060)
   # ─────────────────────────────────────────────────────────────
   backend:
     build:
@@ -84,9 +82,12 @@ services:
       - CHROMA_PORT=8000
       - CHROMA_AUTH_TOKEN=${CHROMA_AUTH_TOKEN:-chroma_secret}
       - GEMINI_API_KEY=${GEMINI_API_KEY}
-      - ENVIRONMENT=${ENVIRONMENT:-production}
+      - ENVIRONMENT=${ENVIRONMENT:-development}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000}
+      # Tell PyTorch / sentence-transformers to use GPU 0
+      - CUDA_VISIBLE_DEVICES=0
+      - NVIDIA_VISIBLE_DEVICES=all
     ports:
       - "8000:8000"
     depends_on:
@@ -97,8 +98,15 @@ services:
       chromadb:
         condition: service_healthy
     volumes:
-      - ./backend:/app
       - model_cache:/root/.cache
+    # ── GPU access (RTX 4060) ─────────────────────────────────
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 30s

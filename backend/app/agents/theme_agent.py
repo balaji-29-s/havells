@@ -1,20 +1,11 @@
 """
-Theme Discovery Agent
-Responsibility: Extract recurring issues, generate hierarchical themes, assign confidence.
-
-Uses BERTopic for topic modeling on cleaned review text.
-Persists discovered themes with keywords, confidence, and representative docs.
+Theme Discovery Agent — uses BERTopic (lazy-loaded) or keyword fallback.
 """
 from typing import Any, List, Optional
 import uuid
 
 import numpy as np
 import structlog
-from bertopic import BERTopic
-from bertopic.representation import KeyBERTInspired
-from hdbscan import HDBSCAN
-from umap import UMAP
-from sklearn.feature_extraction.text import CountVectorizer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -53,37 +44,29 @@ class ThemeAgent(BaseAgent):
         super().__init__(db)
         self._topic_model: Optional[BERTopic] = None
 
-    def _build_topic_model(self) -> BERTopic:
-        """Construct BERTopic model with production-grade settings."""
-        umap_model = UMAP(
-            n_neighbors=15,
-            n_components=5,
-            min_dist=0.0,
-            metric="cosine",
-            random_state=42,
-        )
-        hdbscan_model = HDBSCAN(
-            min_cluster_size=settings.topic_min_cluster_size,
-            min_samples=3,
-            metric="euclidean",
-            cluster_selection_method="eom",
-            prediction_data=True,
-        )
-        vectorizer_model = CountVectorizer(
-            ngram_range=settings.topic_n_gram_range,
-            stop_words="english",
-            min_df=2,
-        )
-        representation_model = KeyBERTInspired()
+    def _build_topic_model(self):
+        """Construct BERTopic model — lazy import so Docker build stays fast."""
+        try:
+            from bertopic import BERTopic
+            from bertopic.representation import KeyBERTInspired
+            from hdbscan import HDBSCAN
+            from umap import UMAP
+            from sklearn.feature_extraction.text import CountVectorizer
 
-        return BERTopic(
-            umap_model=umap_model,
-            hdbscan_model=hdbscan_model,
-            vectorizer_model=vectorizer_model,
-            representation_model=representation_model,
-            calculate_probabilities=True,
-            verbose=False,
-        )
+            umap_model = UMAP(n_neighbors=15, n_components=5, min_dist=0.0,
+                              metric="cosine", random_state=42)
+            hdbscan_model = HDBSCAN(min_cluster_size=settings.topic_min_cluster_size,
+                                    min_samples=3, metric="euclidean",
+                                    cluster_selection_method="eom", prediction_data=True)
+            vectorizer_model = CountVectorizer(ngram_range=settings.topic_n_gram_range,
+                                               stop_words="english", min_df=2)
+            return BERTopic(umap_model=umap_model, hdbscan_model=hdbscan_model,
+                            vectorizer_model=vectorizer_model,
+                            representation_model=KeyBERTInspired(),
+                            calculate_probabilities=True, verbose=False)
+        except ImportError:
+            logger.warning("theme_agent.bertopic_unavailable_using_keyword_fallback")
+            return None
 
     async def _execute(self, input_data: Any, trace_id: str) -> dict:
         """
@@ -118,8 +101,13 @@ class ThemeAgent(BaseAgent):
 
         log.info("theme_agent.modeling_start", review_count=len(texts))
 
-        # Run BERTopic
+        # Run BERTopic (falls back to keyword matching if unavailable)
         topic_model = self._build_topic_model()
+
+        if topic_model is None:
+            # Keyword-based fallback — match reviews to Havells hierarchy directly
+            return await self._keyword_fallback(reviews, product_id, log)
+
         topics, probs = topic_model.fit_transform(texts)
 
         # Build theme objects
@@ -194,6 +182,37 @@ class ThemeAgent(BaseAgent):
             "confidence": float(np.mean([t.confidence for t in saved_themes])) if saved_themes else 0.0,
             "themes": [t.name for t in saved_themes],
         }
+
+    async def _keyword_fallback(self, reviews: List[Review], product_id: str, log) -> dict:
+        """Simple keyword-based theme assignment when BERTopic is unavailable."""
+        from collections import defaultdict
+        theme_buckets = defaultdict(list)
+        for review in reviews:
+            text = (review.translated_text or review.cleaned_text or "").lower()
+            matched = False
+            for theme_name, keywords in THEME_HIERARCHY.items():
+                if any(kw in text for kw in keywords):
+                    theme_buckets[theme_name].append(review)
+                    review.primary_theme = theme_name
+                    review.themes = [theme_name]
+                    matched = True
+                    break
+            if not matched:
+                theme_buckets["General Feedback"].append(review)
+        saved = 0
+        for theme_name, theme_reviews in theme_buckets.items():
+            if not theme_reviews:
+                continue
+            existing = await self._find_existing_theme(product_id, theme_name)
+            kws = list(THEME_HIERARCHY.get(theme_name, []))[:5]
+            if not existing:
+                theme = Theme(product_id=product_id, name=theme_name,
+                              keywords=kws, review_count=len(theme_reviews), confidence=0.7)
+                self.db.add(theme)
+                saved += 1
+        await self.db.flush()
+        return {"themes_found": saved, "confidence": 0.7,
+                "themes": list(theme_buckets.keys()), "method": "keyword_fallback"}
 
     def _map_to_hierarchy(self, keywords: List[str]) -> tuple[str, Optional[str]]:
         """Map discovered keywords to Havells theme hierarchy."""

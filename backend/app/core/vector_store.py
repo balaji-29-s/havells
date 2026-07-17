@@ -7,7 +7,6 @@ from typing import Dict, List, Optional, Any
 
 import structlog
 import chromadb
-from chromadb.config import Settings as ChromaSettings
 
 from app.config import get_settings
 
@@ -36,10 +35,7 @@ class VectorStore:
         self._client = chromadb.HttpClient(
             host=settings.chroma_host,
             port=settings.chroma_port,
-            settings=ChromaSettings(
-                chroma_client_auth_provider="chromadb.auth.token.TokenAuthClientProvider",
-                chroma_client_auth_credentials=settings.chroma_auth_token,
-            ),
+            headers={"Authorization": f"Bearer {settings.chroma_auth_token}"},
         )
         self._reviews_collection = None
         self._themes_collection = None

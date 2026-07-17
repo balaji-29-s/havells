@@ -3,8 +3,8 @@ FROM node:20-alpine AS base
 # ── Dependencies ──────────────────────────────────────────────────
 FROM base AS deps
 WORKDIR /app
-COPY package.json package-lock.json* ./
-RUN npm ci --legacy-peer-deps
+COPY package.json ./
+RUN npm install --legacy-peer-deps
 
 # ── Builder ───────────────────────────────────────────────────────
 FROM base AS builder

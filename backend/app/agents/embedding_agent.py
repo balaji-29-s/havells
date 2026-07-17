@@ -1,16 +1,12 @@
 """
 Embedding Agent
 Responsibility: Generate embeddings for reviews and themes, store in ChromaDB.
-
-Uses sentence-transformers for dense embeddings.
-Handles batch processing with configurable batch size.
+Model loads lazily on first use — no build-time download required.
 """
 from typing import Any, List, Optional
-import uuid
 
 import numpy as np
 import structlog
-from sentence_transformers import SentenceTransformer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,87 +19,72 @@ from app.models.theme import Theme
 settings = get_settings()
 logger = structlog.get_logger(__name__)
 
-_model_instance: Optional[SentenceTransformer] = None
+_model_instance = None
 
 
-def get_embedding_model() -> SentenceTransformer:
-    """Singleton sentence transformer model."""
+def get_embedding_model():
+    """Lazy-load sentence transformer model on first call. Uses GPU if available."""
     global _model_instance
     if _model_instance is None:
-        _model_instance = SentenceTransformer(settings.embedding_model)
+        try:
+            import torch
+            from sentence_transformers import SentenceTransformer
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+            logger.info("embedding.loading_model", model=settings.embedding_model, device=device)
+            _model_instance = SentenceTransformer(settings.embedding_model, device=device)
+            logger.info("embedding.model_ready", device=device)
+        except Exception as e:
+            logger.error("embedding.model_load_failed", error=str(e))
+            raise
     return _model_instance
 
 
 class EmbeddingAgent(BaseAgent):
-    """
-    Generates and stores embeddings for reviews and themes.
-    Also performs semantic deduplication using cosine similarity.
-    """
-
     agent_name = "embedding_agent"
-    DEDUP_THRESHOLD = 0.97  # Reviews with similarity > this are duplicates
+    DEDUP_THRESHOLD = 0.97
 
     def __init__(self, db: AsyncSession):
         super().__init__(db)
-        self._model = get_embedding_model()
 
     async def _execute(self, input_data: Any, trace_id: str) -> dict:
-        """
-        Generate and store embeddings.
-        input_data: {"product_id": str, "include_themes": bool}
-        """
         product_id = input_data.get("product_id")
         include_themes = input_data.get("include_themes", True)
         log = self.logger.bind(trace_id=trace_id, product_id=product_id)
 
+        model = get_embedding_model()
         vector_store = await get_vector_store()
 
-        # ── Embed Reviews ─────────────────────────────────────────
-        review_count = await self._embed_reviews(product_id, vector_store, log)
-
-        # ── Embed Themes ──────────────────────────────────────────
+        review_count = await self._embed_reviews(product_id, vector_store, model, log)
         theme_count = 0
         if include_themes:
-            theme_count = await self._embed_themes(product_id, vector_store, log)
+            theme_count = await self._embed_themes(product_id, vector_store, model, log)
 
-        return {
-            "reviews_embedded": review_count,
-            "themes_embedded": theme_count,
-        }
+        return {"reviews_embedded": review_count, "themes_embedded": theme_count}
 
-    async def _embed_reviews(self, product_id: str, vector_store, log) -> int:
-        """Embed all unembedded reviews for a product."""
+    async def _embed_reviews(self, product_id, vector_store, model, log) -> int:
         stmt = select(Review).where(
             Review.product_id == product_id,
             Review.status == ReviewStatus.PENDING,
             Review.is_spam == False,
             Review.cleaned_text.isnot(None),
-            Review.embedding_id.is_(None),  # Not yet embedded
+            Review.embedding_id.is_(None),
         )
         result = await self.db.execute(stmt)
         reviews: List[Review] = result.scalars().all()
 
         if not reviews:
-            log.info("embedding_agent.no_reviews_to_embed")
             return 0
 
-        log.info("embedding_agent.embedding_reviews", count=len(reviews))
-
-        # Batch embed
         texts = [self._get_embed_text(r) for r in reviews]
-        embeddings = self._encode_batch(texts)
+        embeddings = model.encode(texts, batch_size=settings.embedding_batch_size,
+                                  show_progress_bar=False, normalize_embeddings=True)
 
-        # Prepare ChromaDB upsert data
-        ids = []
-        embed_list = []
-        documents = []
-        metadatas = []
-
-        for i, (review, embedding) in enumerate(zip(reviews, embeddings)):
-            embedding_id = f"rev_{review.id}"
-            ids.append(embedding_id)
+        ids, embed_list, documents, metadatas = [], [], [], []
+        for review, embedding, text in zip(reviews, embeddings, texts):
+            eid = f"rev_{review.id}"
+            ids.append(eid)
             embed_list.append(embedding.tolist())
-            documents.append(texts[i])
+            documents.append(text)
             metadatas.append({
                 "review_id": str(review.id),
                 "product_id": str(review.product_id),
@@ -115,20 +96,15 @@ class EmbeddingAgent(BaseAgent):
                 "sentiment": review.overall_sentiment or "neutral",
                 "sentiment_score": float(review.overall_sentiment_score) if review.overall_sentiment_score else 0.0,
             })
-
-            # Update DB record
-            review.embedding_id = embedding_id
+            review.embedding_id = eid
             review.status = ReviewStatus.PROCESSED
 
-        # Store in ChromaDB
         vector_store.upsert_reviews(ids, embed_list, documents, metadatas)
         await self.db.flush()
-
         log.info("embedding_agent.reviews_stored", count=len(ids))
         return len(ids)
 
-    async def _embed_themes(self, product_id: str, vector_store, log) -> int:
-        """Embed themes that don't have embeddings yet."""
+    async def _embed_themes(self, product_id, vector_store, model, log) -> int:
         stmt = select(Theme).where(
             Theme.product_id == product_id,
             Theme.embedding_id.is_(None),
@@ -140,16 +116,12 @@ class EmbeddingAgent(BaseAgent):
             return 0
 
         texts = [f"{t.name}. {' '.join(t.keywords[:5])}" for t in themes]
-        embeddings = self._encode_batch(texts)
+        embeddings = model.encode(texts, batch_size=32, show_progress_bar=False, normalize_embeddings=True)
 
-        ids = []
-        embed_list = []
-        documents = []
-        metadatas = []
-
+        ids, embed_list, documents, metadatas = [], [], [], []
         for theme, embedding, text in zip(themes, embeddings, texts):
-            embedding_id = f"theme_{theme.id}"
-            ids.append(embedding_id)
+            eid = f"theme_{theme.id}"
+            ids.append(eid)
             embed_list.append(embedding.tolist())
             documents.append(text)
             metadatas.append({
@@ -159,33 +131,17 @@ class EmbeddingAgent(BaseAgent):
                 "review_count": theme.review_count,
                 "confidence": float(theme.confidence),
             })
-            theme.embedding_id = embedding_id
+            theme.embedding_id = eid
 
         vector_store.upsert_themes(ids, embed_list, documents, metadatas)
         await self.db.flush()
-
-        log.info("embedding_agent.themes_stored", count=len(ids))
         return len(ids)
 
     def _get_embed_text(self, review: Review) -> str:
-        """
-        Compose the text to embed — prefer translated text.
-        Prepend rating for richer representation.
-        """
         text = review.translated_text or review.cleaned_text or review.raw_text
         rating_prefix = f"Rating: {review.rating}/5. " if review.rating else ""
         return f"{rating_prefix}{text}"
 
-    def _encode_batch(self, texts: List[str]) -> np.ndarray:
-        """Encode text list in batches."""
-        return self._model.encode(
-            texts,
-            batch_size=settings.embedding_batch_size,
-            show_progress_bar=False,
-            normalize_embeddings=True,  # L2-normalize for cosine similarity
-        )
-
     def encode_single(self, text: str) -> List[float]:
-        """Encode a single query text — used by retrieval agent."""
-        embedding = self._model.encode(text, normalize_embeddings=True)
-        return embedding.tolist()
+        model = get_embedding_model()
+        return model.encode(text, normalize_embeddings=True).tolist()
