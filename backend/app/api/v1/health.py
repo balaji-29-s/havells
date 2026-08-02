@@ -87,11 +87,11 @@ async def get_agent_metrics(
     db: AsyncSession = Depends(get_db),
 ):
     """Return aggregated agent performance metrics for monitoring."""
-    from datetime import datetime, timedelta
+    from datetime import datetime, timedelta, timezone
     from sqlalchemy import select, func as sql_func
     from app.models.agent_log import AgentLog, AgentStatus
 
-    since = datetime.utcnow() - timedelta(hours=hours)
+    since = datetime.now(tz=timezone.utc) - timedelta(hours=hours)
 
     # Aggregate metrics per agent
     stmt = (

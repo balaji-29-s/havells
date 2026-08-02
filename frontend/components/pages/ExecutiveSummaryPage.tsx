@@ -1,10 +1,11 @@
 "use client";
 
 import { useState } from "react";
+import useSWR from "swr";
 import { FileText, Loader2, Calendar, AlertCircle } from "lucide-react";
+import { fetchProducts } from "@/lib/api";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-const DEMO_PRODUCT_ID = "00000000-0000-0000-0000-000000000001";
 
 interface SummaryResult {
   refused: boolean;
@@ -24,24 +25,32 @@ interface SummaryResult {
 const DAYS_OPTIONS = [7, 14, 30, 60, 90];
 
 export function ExecutiveSummaryPage() {
+  const { data: products } = useSWR("all-products", () => fetchProducts());
+  const [productId, setProductId] = useState("");
   const [days, setDays] = useState(30);
   const [isLoading, setIsLoading] = useState(false);
   const [result, setResult] = useState<SummaryResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const activeId = productId || (products?.[0]?.id ?? "");
+
   const generateSummary = async () => {
+    if (!activeId) {
+      setError("Please select a product first.");
+      return;
+    }
     setIsLoading(true);
     setError(null);
     try {
-      const res = await fetch(
-        `${API_BASE}/api/v1/executive-summary`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ product_id: DEMO_PRODUCT_ID, days }),
-        }
-      );
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const res = await fetch(`${API_BASE}/api/v1/executive-summary`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ product_id: activeId, days }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.detail ?? `HTTP ${res.status}`);
+      }
       const data = await res.json();
       setResult(data);
     } catch (e: any) {
@@ -61,7 +70,29 @@ export function ExecutiveSummaryPage() {
       </div>
 
       {/* Controls */}
-      <div className="flex items-center gap-4 flex-wrap">
+      <div className="flex items-center gap-3 flex-wrap">
+        {/* Product selector */}
+        {(products ?? []).length > 0 ? (
+          <select
+            value={activeId}
+            onChange={(e) => {
+              setProductId(e.target.value);
+              setResult(null);
+            }}
+            className="border rounded-lg px-3 py-2 text-sm bg-card focus:outline-none focus:ring-2 focus:ring-havells-red/40"
+            aria-label="Select product"
+          >
+            {(products ?? []).map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <span className="text-sm text-muted-foreground">No products found</span>
+        )}
+
+        {/* Days selector */}
         <div
           className="flex gap-1 rounded-lg border bg-card p-1"
           role="group"
@@ -85,7 +116,7 @@ export function ExecutiveSummaryPage() {
 
         <button
           onClick={generateSummary}
-          disabled={isLoading}
+          disabled={isLoading || !activeId}
           className="flex items-center gap-2 px-5 py-2.5 bg-havells-red text-white text-sm font-medium rounded-lg disabled:opacity-40 hover:bg-red-700 transition-colors"
           aria-busy={isLoading}
         >
@@ -156,15 +187,24 @@ export function ExecutiveSummaryPage() {
               <h3 className="font-semibold text-sm mb-3">Top Issues in Report</h3>
               <div className="space-y-2">
                 {result.themes.map((t) => (
-                  <div key={t.name} className="flex items-center justify-between text-sm py-1.5 border-b last:border-0">
+                  <div
+                    key={t.name}
+                    className="flex items-center justify-between text-sm py-1.5 border-b last:border-0"
+                  >
                     <span>{t.name}</span>
                     <div className="flex items-center gap-3">
-                      <span className="text-xs text-muted-foreground">{t.count} reviews</span>
-                      <span className={`text-xs px-2 py-0.5 rounded-full border font-medium ${
-                        t.priority === "critical" ? "bg-red-100 text-red-800 border-red-200" :
-                        t.priority === "high" ? "bg-orange-100 text-orange-800 border-orange-200" :
-                        "bg-yellow-100 text-yellow-800 border-yellow-200"
-                      }`}>
+                      <span className="text-xs text-muted-foreground">
+                        {t.count} reviews
+                      </span>
+                      <span
+                        className={`text-xs px-2 py-0.5 rounded-full border font-medium ${
+                          t.priority === "critical"
+                            ? "bg-red-100 text-red-800 border-red-200"
+                            : t.priority === "high"
+                            ? "bg-orange-100 text-orange-800 border-orange-200"
+                            : "bg-yellow-100 text-yellow-800 border-yellow-200"
+                        }`}
+                      >
                         {t.priority}
                       </span>
                     </div>
@@ -182,8 +222,8 @@ export function ExecutiveSummaryPage() {
           <div>
             <p className="font-semibold">Insufficient Data</p>
             <p className="text-xs mt-0.5">
-              Not enough review data to generate a reliable executive summary for this period.
-              Upload more reviews and try again.
+              Not enough review data to generate a reliable executive summary for
+              this period. Upload more reviews and try again.
             </p>
           </div>
         </div>
@@ -193,7 +233,8 @@ export function ExecutiveSummaryPage() {
         <div className="flex flex-col items-center justify-center py-16 text-muted-foreground gap-3">
           <FileText size={36} aria-hidden="true" />
           <p className="text-sm text-center max-w-sm">
-            Select a time period and click Generate Report to create an evidence-grounded executive summary.
+            Select a product and time period, then click Generate Report to create
+            an evidence-grounded executive summary.
           </p>
         </div>
       )}

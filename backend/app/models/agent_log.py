@@ -56,7 +56,7 @@ class AgentLog(Base):
     llm_tokens_completion: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     # Full details for debugging
-    metadata: Mapped[dict] = mapped_column(JSON, default=dict)
+    agent_metadata: Mapped[dict] = mapped_column(JSON, default=dict)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True

@@ -47,11 +47,13 @@ class TrendAgent(BaseAgent):
         start_date = end_date - timedelta(days=days_back)
 
         # Fetch all processed reviews in range
+        from datetime import timezone
+        start_dt = datetime.combine(start_date, datetime.min.time()).replace(tzinfo=timezone.utc)
         stmt = select(Review).where(
             Review.product_id == product_id,
             Review.status == ReviewStatus.PROCESSED,
             Review.is_spam == False,
-            Review.review_date >= datetime.combine(start_date, datetime.min.time()),
+            Review.review_date >= start_dt,
         )
         result = await self.db.execute(stmt)
         reviews: List[Review] = result.scalars().all()
@@ -230,4 +232,4 @@ class TrendAgent(BaseAgent):
             TrendMetric.period == "daily",
         )
         result = await self.db.execute(stmt)
-        return result.scalar_one_or_none()
+        return result.scalars().first()

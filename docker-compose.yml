@@ -16,7 +16,7 @@ services:
       - postgres_data:/var/lib/postgresql/data
       - ./backend/migrations/init.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-havells}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-havells} -d ${POSTGRES_DB:-havells_insight}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -47,22 +47,15 @@ services:
   # ChromaDB
   # ─────────────────────────────────────────────────────────────
   chromadb:
-    image: chromadb/chroma:latest
+    image: chromadb/chroma:0.5.20
     container_name: havells_chromadb
     restart: unless-stopped
     environment:
-      - CHROMA_SERVER_AUTHN_PROVIDER=chromadb.auth.token_authn.TokenAuthenticationServerProvider
-      - CHROMA_SERVER_AUTHN_CREDENTIALS=${CHROMA_AUTH_TOKEN:-chroma_secret}
       - IS_PERSISTENT=TRUE
     ports:
       - "8001:8000"
     volumes:
       - chroma_data:/chroma/chroma
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/heartbeat"]
-      interval: 15s
-      timeout: 10s
-      retries: 5
     networks:
       - havells_net
 
@@ -96,7 +89,7 @@ services:
       redis:
         condition: service_healthy
       chromadb:
-        condition: service_healthy
+        condition: service_started
     volumes:
       - model_cache:/root/.cache
     # ── GPU access (RTX 4060) ─────────────────────────────────
@@ -112,6 +105,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
+      start_period: 40s
     networks:
       - havells_net
 

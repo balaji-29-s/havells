@@ -38,3 +38,7 @@ model_cache/
 .idea/
 *.swp
 *.DS_Store
+
+# ─── Dev scripts ─────────────────────────────────────────────────
+test_backend.bat
+upload_all.bat

@@ -16,26 +16,27 @@ import {
   Bar,
 } from "recharts";
 import { TrendingUp, TrendingDown, Minus, Zap } from "lucide-react";
-import { fetchTrends, fetchThemeTrends } from "@/lib/api";
+import { fetchTrends, fetchThemeTrends, fetchProducts } from "@/lib/api";
 import { cn, trendColor, priorityColor } from "@/lib/utils";
-
-// Demo product ID — in production, populated from a product selector
-const DEMO_PRODUCT_ID = "00000000-0000-0000-0000-000000000001";
 
 const DAYS_OPTIONS = [7, 14, 30, 60, 90];
 
 export function TrendsPage() {
   const [days, setDays] = useState(30);
+  const { data: products } = useSWR("all-products", () => fetchProducts());
+  const [productId, setProductId] = useState("");
+
+  const activeId = productId || (products?.[0]?.id ?? "");
 
   const { data: trends, isLoading } = useSWR(
-    [`trends`, DEMO_PRODUCT_ID, days],
-    () => fetchTrends(DEMO_PRODUCT_ID, days),
+    activeId ? [`trends`, activeId, days] : null,
+    () => fetchTrends(activeId, days),
     { refreshInterval: 60000 }
   );
 
   const { data: themeTrends } = useSWR(
-    [`theme-trends`, DEMO_PRODUCT_ID],
-    () => fetchThemeTrends(DEMO_PRODUCT_ID)
+    activeId ? [`theme-trends`, activeId] : null,
+    () => fetchThemeTrends(activeId)
   );
 
   const spikeDates = trends?.filter((d) => d.is_spike).map((d) => d.date) ?? [];
@@ -50,23 +51,40 @@ export function TrendsPage() {
             Issue velocity, moving averages, and spike detection
           </p>
         </div>
-        {/* Days selector */}
-        <div className="flex items-center gap-1 rounded-lg border bg-card p-1" role="group" aria-label="Select time range">
-          {DAYS_OPTIONS.map((d) => (
-            <button
-              key={d}
-              onClick={() => setDays(d)}
-              className={cn(
-                "px-3 py-1.5 text-sm rounded-md transition-colors",
-                days === d
-                  ? "bg-havells-red text-white"
-                  : "text-muted-foreground hover:text-foreground hover:bg-muted"
-              )}
-              aria-pressed={days === d}
+        <div className="flex items-center gap-2 flex-wrap justify-end">
+          {/* Product selector */}
+          {(products ?? []).length > 0 && (
+            <select
+              value={activeId}
+              onChange={(e) => setProductId(e.target.value)}
+              className="border rounded-lg px-3 py-1.5 text-sm bg-card focus:outline-none focus:ring-2 focus:ring-havells-red/40"
+              aria-label="Select product"
             >
-              {d}d
-            </button>
-          ))}
+              {(products ?? []).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          )}
+          {/* Days selector */}
+          <div className="flex items-center gap-1 rounded-lg border bg-card p-1" role="group" aria-label="Select time range">
+            {DAYS_OPTIONS.map((d) => (
+              <button
+                key={d}
+                onClick={() => setDays(d)}
+                className={cn(
+                  "px-3 py-1.5 text-sm rounded-md transition-colors",
+                  days === d
+                    ? "bg-havells-red text-white"
+                    : "text-muted-foreground hover:text-foreground hover:bg-muted"
+                )}
+                aria-pressed={days === d}
+              >
+                {d}d
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 

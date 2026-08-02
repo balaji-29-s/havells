@@ -12,12 +12,14 @@ import {
   Activity,
   LayoutDashboard,
   ChevronRight,
+  Upload,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const navItems = [
   { href: "/",               label: "Dashboard",        icon: LayoutDashboard },
-  { href: "/products",       label: "Product Overview", icon: Package },
+  { href: "/products",       label: "Products",         icon: Package },
+  { href: "/upload",         label: "Upload Reviews",   icon: Upload },
   { href: "/themes",         label: "Theme Analytics",  icon: BarChart3 },
   { href: "/trends",         label: "Trend Analytics",  icon: TrendingUp },
   { href: "/evidence",       label: "Evidence Explorer",icon: Search },

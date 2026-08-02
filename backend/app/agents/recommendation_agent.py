@@ -54,11 +54,16 @@ class RecommendationAgent(BaseAgent):
 
     def __init__(self, db: AsyncSession):
         super().__init__(db)
-        self._llm = ChatGoogleGenerativeAI(
-            model=settings.gemini_model,
-            google_api_key=settings.gemini_api_key,
-            temperature=settings.gemini_temperature,
-            max_output_tokens=settings.gemini_max_tokens,
+        has_key = bool(settings.gemini_api_key) and settings.gemini_api_key != "your_gemini_api_key_here"
+        self._llm = (
+            ChatGoogleGenerativeAI(
+                model=settings.gemini_model,
+                google_api_key=settings.gemini_api_key,
+                temperature=settings.gemini_temperature,
+                max_output_tokens=settings.gemini_max_tokens,
+                max_retries=0,
+            )
+            if has_key else None
         )
 
     async def _execute(self, input_data: Any, trace_id: str) -> dict:
@@ -87,6 +92,15 @@ class RecommendationAgent(BaseAgent):
                 "recommendations": [],
             }
 
+        # ── Gate: LLM required ────────────────────────────────────
+        if self._llm is None:
+            log.warning("recommendation.no_api_key")
+            return {
+                "refused": True,
+                "reason": "no_gemini_api_key",
+                "recommendations": [],
+            }
+
         # ── Build evidence context ────────────────────────────────
         evidence_text = self._format_evidence(evidence, max_reviews=15)
         themes_text = self._format_themes(themes)
@@ -111,16 +125,23 @@ Remember: ONLY what the evidence supports. No assumptions.
         # ── Call Gemini ───────────────────────────────────────────
         log.info("recommendation.calling_llm", evidence_count=len(evidence))
         try:
+            import asyncio
             messages = [
                 SystemMessage(content=SYSTEM_PROMPT),
                 HumanMessage(content=prompt),
             ]
-            response = await self._llm.ainvoke(messages)
+            response = await asyncio.wait_for(
+                self._llm.ainvoke(messages), timeout=30.0
+            )
             raw_output = response.content
             tokens_used = response.response_metadata.get("usage_metadata", {}).get("total_token_count", 0)
         except Exception as e:
+            error_str = str(e).lower()
+            if "quota" in error_str or "429" in error_str or "resource_exhausted" in error_str or "asyncio" in type(e).__name__.lower():
+                log.warning("recommendation.quota_exceeded_skipping")
+                return {"refused": True, "reason": "quota_exceeded", "recommendations": []}
             log.error("recommendation.llm_failed", error=str(e))
-            raise
+            return {"refused": True, "reason": "llm_error", "recommendations": []}
 
         # ── Check for refusal ─────────────────────────────────────
         if "INSUFFICIENT_EVIDENCE" in raw_output:

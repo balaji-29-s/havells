@@ -3,9 +3,7 @@ Pipeline Orchestrator — LangGraph-based multi-agent workflow.
 
 Coordinates the full review processing pipeline:
   Ingestion → Metadata → Theme → AspectSentiment → Embedding
-  → Trend → BusinessImpact → Recommendation
-
-Uses LangGraph for stateful, observable agent orchestration.
+  → Trend → BusinessImpact → Recommendation → HealthScore
 """
 import uuid
 from typing import Any, Dict, List, Optional, TypedDict
@@ -63,7 +61,6 @@ class PipelineOrchestrator:
         """Build the LangGraph workflow."""
         workflow = StateGraph(PipelineState)
 
-        # Add nodes (agents)
         workflow.add_node("ingest", self._run_ingestion)
         workflow.add_node("enrich_metadata", self._run_metadata)
         workflow.add_node("discover_themes", self._run_themes)
@@ -72,8 +69,8 @@ class PipelineOrchestrator:
         workflow.add_node("compute_trends", self._run_trends)
         workflow.add_node("score_impact", self._run_business_impact)
         workflow.add_node("generate_recommendations", self._run_recommendations)
+        workflow.add_node("recompute_health", self._run_health_score)
 
-        # Define linear pipeline flow
         workflow.set_entry_point("ingest")
         workflow.add_edge("ingest", "enrich_metadata")
         workflow.add_edge("enrich_metadata", "discover_themes")
@@ -83,20 +80,12 @@ class PipelineOrchestrator:
         workflow.add_edge("compute_trends", "score_impact")
         workflow.add_edge("score_impact", "generate_recommendations")
         workflow.add_edge("generate_recommendations", "recompute_health")
-        workflow.add_node("recompute_health", self._run_health_score)
         workflow.add_edge("recompute_health", END)
 
         return workflow.compile()
 
-    async def process_reviews(
-        self,
-        product_id: str,
-        raw_reviews: List[Any],
-    ) -> Dict:
-        """
-        Run the full pipeline for a batch of reviews.
-        Returns summary of all pipeline stages.
-        """
+    async def process_reviews(self, product_id: str, raw_reviews: List[Any]) -> Dict:
+        """Run the full pipeline for a batch of reviews."""
         trace_id = str(uuid.uuid4())
         log = logger.bind(trace_id=trace_id, product_id=product_id)
         log.info("pipeline.start", review_count=len(raw_reviews))
@@ -233,23 +222,30 @@ class PipelineOrchestrator:
             state["errors"].append(f"business_impact: {str(e)}")
         return state
 
-    async def _run_health_score(self, state: PipelineState) -> PipelineState:
-        try:
-            score = await recompute_product_health(self.db, state["product_id"])
-            state["completed_stages"].append("health_score")
-            logger.info("pipeline.health_score_updated", score=score)
-        except Exception as e:
-            state["errors"].append(f"health_score: {str(e)}")
-        return state
+    async def _run_recommendations(self, state: PipelineState) -> PipelineState:
+        """Generate recommendations. Skipped gracefully if no Gemini API key."""
         try:
             from app.agents.retrieval_agent import RetrievalAgent
             from app.schemas.query import QueryFilters
+            from app.config import get_settings
+            settings = get_settings()
 
-            # Get top evidence for recommendation generation
+            # Skip if no API key configured
+            if not settings.gemini_api_key or settings.gemini_api_key == "your_gemini_api_key_here":
+                logger.warning("pipeline.recommendations_skipped_no_api_key")
+                state["recommendation_result"] = {
+                    "refused": True,
+                    "reason": "no_api_key",
+                    "recommendations": [],
+                }
+                state["completed_stages"].append("recommendations_skipped")
+                return state
+
+            # Retrieve evidence for recommendation generation
             retrieval = RetrievalAgent(self.db)
             evidence_result = await retrieval.run(
                 input_data={
-                    "query": "major product issues problems complaints",
+                    "query": "major product issues problems complaints defects",
                     "filters": QueryFilters(product_id=state["product_id"]),
                     "top_k": 20,
                 },
@@ -257,12 +253,16 @@ class PipelineOrchestrator:
             )
             evidence = evidence_result.get("evidence", [])
 
+            theme_result = state.get("theme_result") or {}
+            theme_names = theme_result.get("themes", [])
+            themes_for_rec = [{"name": t} for t in theme_names] if isinstance(theme_names, list) else []
+
             agent = RecommendationAgent(self.db)
             result = await agent.run(
                 input_data={
                     "product_id": state["product_id"],
                     "evidence": evidence,
-                    "themes": state.get("theme_result", {}).get("themes", []),
+                    "themes": themes_for_rec,
                     "aspects": [],
                 },
                 trace_id=state["trace_id"],
@@ -271,4 +271,24 @@ class PipelineOrchestrator:
             state["completed_stages"].append("recommendations")
         except Exception as e:
             state["errors"].append(f"recommendations: {str(e)}")
+            logger.error("pipeline.recommendations_failed", error=str(e))
+        return state
+
+    async def _run_health_score(self, state: PipelineState) -> PipelineState:
+        try:
+            score = await recompute_product_health(self.db, state["product_id"])
+            state["completed_stages"].append("health_score")
+            logger.info("pipeline.health_score_updated", score=score)
+        except Exception as e:
+            state["errors"].append(f"health_score: {str(e)}")
+
+        # Always invalidate dashboard cache so UI reflects new data immediately
+        try:
+            from app.core.redis_client import get_redis_client
+            redis = await get_redis_client()
+            await redis.delete("dashboard:overview")
+            logger.info("pipeline.cache_invalidated")
+        except Exception as e:
+            logger.warning("pipeline.cache_invalidation_failed", error=str(e))
+
         return state

@@ -66,11 +66,16 @@ class ExecutiveSummaryAgent(BaseAgent):
 
     def __init__(self, db: AsyncSession):
         super().__init__(db)
-        self._llm = ChatGoogleGenerativeAI(
-            model=settings.gemini_model,
-            google_api_key=settings.gemini_api_key,
-            temperature=settings.gemini_temperature,
-            max_output_tokens=2048,
+        has_key = bool(settings.gemini_api_key) and settings.gemini_api_key != "your_gemini_api_key_here"
+        self._llm = (
+            ChatGoogleGenerativeAI(
+                model=settings.gemini_model,
+                google_api_key=settings.gemini_api_key,
+                temperature=settings.gemini_temperature,
+                max_output_tokens=2048,
+                max_retries=0,
+            )
+            if has_key else None
         )
 
     async def _execute(self, input_data: Any, trace_id: str) -> dict:
@@ -89,6 +94,7 @@ class ExecutiveSummaryAgent(BaseAgent):
             return {"refused": True, "reason": "product_not_found"}
 
         since = datetime.utcnow() - timedelta(days=days)
+        since = since.replace(tzinfo=__import__('datetime').timezone.utc)
 
         # Review stats
         review_stats = await self._get_review_stats(product_id, since)
@@ -116,14 +122,46 @@ class ExecutiveSummaryAgent(BaseAgent):
 
         # ── Generate summary ──────────────────────────────────────
         log.info("executive.generating", product=product.name, reviews=review_stats["total"])
+
+        if self._llm is None:
+            # Structured summary without LLM
+            summary = self._build_fallback_summary(product, review_stats, themes, recommendations, days)
+            return {
+                "refused": False,
+                "product_name": product.name,
+                "product_id": str(product.id),
+                "period_days": days,
+                "summary": summary,
+                "review_stats": review_stats,
+                "themes": [{"name": t.name, "priority": t.priority, "count": t.review_count} for t in themes[:5]],
+                "recommendation_count": len(recommendations),
+                "llm_tokens_used": 0,
+            }
+
         try:
-            response = await self._llm.ainvoke([
-                SystemMessage(content=EXECUTIVE_SYSTEM_PROMPT),
-                HumanMessage(content=context),
-            ])
+            import asyncio as _asyncio
+            response = await _asyncio.wait_for(
+                self._llm.ainvoke([
+                    SystemMessage(content=EXECUTIVE_SYSTEM_PROMPT),
+                    HumanMessage(content=context),
+                ]),
+                timeout=30.0,
+            )
             summary = response.content
             tokens = response.response_metadata.get("usage_metadata", {}).get("total_token_count", 0)
         except Exception as e:
+            error_str = str(e).lower()
+            if "quota" in error_str or "429" in error_str or "resource_exhausted" in error_str or "timeout" in error_str or "timed out" in error_str:
+                log.warning("executive.quota_exceeded_using_fallback")
+                summary = self._build_fallback_summary(product, review_stats, themes, recommendations, days)
+                return {
+                    "refused": False, "product_name": product.name,
+                    "product_id": str(product.id), "period_days": days,
+                    "summary": summary + "\n\n_Note: AI quota exceeded — showing structured fallback._",
+                    "review_stats": review_stats,
+                    "themes": [{"name": t.name, "priority": t.priority, "count": t.review_count} for t in themes[:5]],
+                    "recommendation_count": len(recommendations), "llm_tokens_used": 0,
+                }
             log.error("executive.llm_failed", error=str(e))
             raise
 
@@ -139,6 +177,52 @@ class ExecutiveSummaryAgent(BaseAgent):
             "recommendation_count": len(recommendations),
             "llm_tokens_used": tokens,
         }
+
+    def _build_fallback_summary(
+        self,
+        product: Product,
+        review_stats: Dict,
+        themes: List[Theme],
+        recommendations: List[Recommendation],
+        days: int,
+    ) -> str:
+        """Build a structured summary without LLM (no API key)."""
+        avg_r = f"{review_stats['avg_rating']:.1f}/5" if review_stats['avg_rating'] else "N/A"
+        lines = [
+            f"## Executive Summary: {product.name}",
+            f"**Period:** Last {days} days  |  **Category:** {product.category}",
+            "",
+            f"### Review Statistics",
+            f"- Total Reviews: {review_stats['total']}",
+            f"- Average Rating: {avg_r}",
+            f"- Positive: {review_stats['positive_count']} ({review_stats['positive_pct']:.0f}%)",
+            f"- Negative: {review_stats['negative_count']} ({review_stats['negative_pct']:.0f}%)",
+            "",
+            "### Top Issues",
+        ]
+        if themes:
+            for t in themes[:5]:
+                lines.append(
+                    f"- **{t.name}** — {t.review_count} reviews, "
+                    f"Priority: {t.priority or 'unknown'}, "
+                    f"Trend: {t.trend_direction or 'stable'}"
+                )
+        else:
+            lines.append("- No themes discovered yet. Upload more reviews to enable theme analysis.")
+
+        lines += ["", "### Pending Actions"]
+        if recommendations:
+            for r in recommendations[:3]:
+                lines.append(f"- [{r.priority}] {r.title}")
+        else:
+            lines.append("- No recommendations generated yet.")
+
+        lines += [
+            "",
+            "_Note: AI-generated narrative requires a Gemini API key. "
+            "Add GEMINI_API_KEY to your .env file for full analysis._",
+        ]
+        return "\n".join(lines)
 
     def _build_context(
         self,

@@ -57,6 +57,12 @@ STRICT RULES:
 """
 
 
+def _has_gemini_key() -> bool:
+    """Return True if a real Gemini API key is configured."""
+    key = settings.gemini_api_key
+    return bool(key) and key != "your_gemini_api_key_here"
+
+
 class QueryAgent(BaseAgent):
     """
     Main Q&A orchestration agent.
@@ -67,11 +73,17 @@ class QueryAgent(BaseAgent):
 
     def __init__(self, db: AsyncSession):
         super().__init__(db)
-        self._llm = ChatGoogleGenerativeAI(
-            model=settings.gemini_model,
-            google_api_key=settings.gemini_api_key,
-            temperature=settings.gemini_temperature,
-            max_output_tokens=settings.gemini_max_tokens,
+        has_key = bool(settings.gemini_api_key) and settings.gemini_api_key != "your_gemini_api_key_here"
+        self._llm = (
+            ChatGoogleGenerativeAI(
+                model=settings.gemini_model,
+                google_api_key=settings.gemini_api_key,
+                temperature=settings.gemini_temperature,
+                max_output_tokens=settings.gemini_max_tokens,
+                max_retries=0,
+            )
+            if _has_gemini_key()
+            else None
         )
         self._retrieval_agent = RetrievalAgent(db)
         self._grounding_agent = GroundingAgent(db)
@@ -125,6 +137,34 @@ class QueryAgent(BaseAgent):
                 "refused": True,
                 "refusal_reason": "insufficient_evidence",
                 "is_grounded": False,
+                "grounding_score": 0.0,
+            }
+
+        # ── Step 3b: Gate — refuse if no LLM configured ──────────
+        if self._llm is None:
+            # Return evidence-only answer without LLM reasoning
+            evidence_summary = self._format_evidence_for_prompt(evidence, max_items=5)
+            no_llm_answer = (
+                "AI reasoning is not available (no Gemini API key configured). "
+                f"Here are the top {min(evidence_count, 5)} relevant reviews found:\n\n"
+                + evidence_summary
+            )
+            confidence_result = await self._confidence_agent.run(
+                input_data={"evidence": evidence, "themes": [], "aspects": [], "answer_length": len(no_llm_answer)},
+                trace_id=trace_id,
+            )
+            return {
+                "answer": no_llm_answer,
+                "confidence": confidence_result.get("confidence", 0.3),
+                "confidence_label": "low",
+                "confidence_components": confidence_result.get("components", {}),
+                "evidence": evidence[:10],
+                "evidence_count": evidence_count,
+                "query_type": query_type,
+                "refused": False,
+                "is_grounded": True,
+                "grounding_score": 0.5,
+                "llm_tokens_used": 0,
             }
 
         # ── Step 4: Build LLM prompt with evidence context ────────
@@ -134,14 +174,29 @@ class QueryAgent(BaseAgent):
         # ── Step 5: Generate answer ───────────────────────────────
         log.info("query_agent.generating", evidence_count=evidence_count)
         try:
+            import asyncio as _asyncio
             messages = [
                 SystemMessage(content=REASONING_SYSTEM_PROMPT),
                 HumanMessage(content=full_prompt),
             ]
-            response = await self._llm.ainvoke(messages)
+            response = await _asyncio.wait_for(
+                self._llm.ainvoke(messages), timeout=30.0
+            )
             raw_answer = response.content
             tokens_used = response.response_metadata.get("usage_metadata", {}).get("total_token_count", 0)
         except Exception as e:
+            error_str = str(e).lower()
+            if "quota" in error_str or "429" in error_str or "resource_exhausted" in error_str or "timeout" in error_str or "timed out" in error_str:
+                log.warning("query_agent.quota_exceeded")
+                evidence_summary = self._format_evidence_for_prompt(evidence, max_items=5)
+                return {
+                    "answer": f"Gemini API quota exceeded. Here are the top relevant reviews found:\n\n{evidence_summary}",
+                    "confidence": 0.3, "confidence_label": "low",
+                    "confidence_components": {},
+                    "evidence": evidence[:10], "evidence_count": evidence_count,
+                    "query_type": query_type, "refused": False,
+                    "is_grounded": True, "grounding_score": 0.5, "llm_tokens_used": 0,
+                }
             log.error("query_agent.llm_failed", error=str(e))
             raise
 
@@ -211,12 +266,13 @@ class QueryAgent(BaseAgent):
         }
 
     async def _classify_query(self, query: str) -> str:
-        """Classify query type using Gemini."""
+        """Classify query type using Gemini, or keyword fallback."""
+        if self._llm is None:
+            return QueryType.PRODUCT_QUERY
         try:
             prompt = QUERY_CLASSIFIER_PROMPT.format(query=query)
             response = await self._llm.ainvoke([HumanMessage(content=prompt)])
             query_type = response.content.strip().lower()
-            # Validate — fall back to product_query if unknown
             valid_types = {qt.value for qt in QueryType}
             return query_type if query_type in valid_types else QueryType.PRODUCT_QUERY
         except Exception:

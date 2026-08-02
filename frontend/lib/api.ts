@@ -238,6 +238,72 @@ export async function searchEvidence(
   });
 }
 
+// ─── Products ─────────────────────────────────────────────────────
+
+export interface Product {
+  id: string;
+  name: string;
+  category: string;
+  sub_category: string | null;
+  sku: string | null;
+  description: string | null;
+  health_score: number | null;
+  avg_rating: number | null;
+  review_count: number;
+  critical_issue_count: number;
+}
+
+export interface ProductCreate {
+  name: string;
+  category: string;
+  sub_category?: string;
+  sku?: string;
+  description?: string;
+}
+
+export interface UploadResponse {
+  success: boolean;
+  message: string;
+  trace_id: string;
+  processed: number;
+  spam: number;
+  duplicates: number;
+  translated: number;
+  review_ids: string[];
+}
+
+export async function fetchProducts(category?: string): Promise<Product[]> {
+  const params = category ? `?category=${encodeURIComponent(category)}` : "";
+  return apiFetch<Product[]>(`${API_V1}/products${params}`);
+}
+
+export async function createProduct(data: ProductCreate): Promise<Product> {
+  return apiFetch<Product>(`${API_V1}/products`, {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function uploadCsvReviews(
+  productId: string,
+  file: File
+): Promise<UploadResponse> {
+  const form = new FormData();
+  form.append("product_id", productId);
+  form.append("file", file);
+
+  const response = await fetch(`${API_V1}/reviews/upload/csv`, {
+    method: "POST",
+    body: form,
+  });
+
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err?.detail || `Upload failed: ${response.status}`);
+  }
+  return response.json();
+}
+
 // ─── Health ───────────────────────────────────────────────────────
 
 export async function fetchHealth(): Promise<HealthStatus> {

@@ -76,7 +76,7 @@ class BusinessImpactAgent(BaseAgent):
         total_reviews = total_result.scalar() or 1
 
         # Max review count across themes (for relative frequency)
-        max_theme_reviews = max(t.review_count for t in themes) or 1
+        max_theme_reviews = max((t.review_count for t in themes if t.review_count), default=1) or 1
 
         scored_themes = []
         for theme in themes:
@@ -172,7 +172,8 @@ class BusinessImpactAgent(BaseAgent):
         if not theme.last_seen_at:
             return 0.3
 
-        days_ago = (datetime.utcnow() - theme.last_seen_at).days
+        now = datetime.now(tz=theme.last_seen_at.tzinfo) if theme.last_seen_at.tzinfo else datetime.utcnow()
+        days_ago = (now - theme.last_seen_at).days
         # Decay: 1.0 for today, 0.0 for 90+ days ago
         score = max(0.0, 1.0 - (days_ago / 90.0))
         return float(score)

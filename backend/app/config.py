@@ -46,14 +46,14 @@ class Settings(BaseSettings):
 
     # ── ChromaDB ─────────────────────────────────────────────────
     chroma_host: str = "localhost"
-    chroma_port: int = 8001
+    chroma_port: int = 8000   # 8000 inside Docker, 8001 on host
     chroma_auth_token: str = "chroma_secret"
     chroma_reviews_collection: str = "review_embeddings"
     chroma_themes_collection: str = "theme_embeddings"
 
     # ── Google Gemini ─────────────────────────────────────────────
     gemini_api_key: str = Field(default="")
-    gemini_model: str = "gemini-1.5-pro"
+    gemini_model: str = "gemini-2.5-flash"
     gemini_temperature: float = 0.1       # Low temp = more deterministic
     gemini_max_tokens: int = 8192
 

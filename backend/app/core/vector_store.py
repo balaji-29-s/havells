@@ -35,7 +35,6 @@ class VectorStore:
         self._client = chromadb.HttpClient(
             host=settings.chroma_host,
             port=settings.chroma_port,
-            headers={"Authorization": f"Bearer {settings.chroma_auth_token}"},
         )
         self._reviews_collection = None
         self._themes_collection = None

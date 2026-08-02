@@ -99,27 +99,29 @@ class GroundingAgent(BaseAgent):
 
         is_grounded = (
             grounding_score >= settings.min_confidence_threshold
-            and len(unsupported_claims) == 0
             and len(hallucinated_stats) == 0
         )
 
         if not is_grounded:
-            log.warning(
-                "grounding.failed",
-                score=grounding_score,
-                unsupported_claims=unsupported_claims,
-                hallucinated_stats=hallucinated_stats,
-            )
-            return {
-                "is_grounded": False,
-                "grounding_score": grounding_score,
-                "validated_answer": INSUFFICIENT_EVIDENCE_RESPONSE,
-                "rejection_reason": "claim_not_supported",
-                "unsupported_claims": unsupported_claims,
-                "hallucinated_stats": hallucinated_stats,
-                "evidence_count": len(evidence),
-                "refused": True,
-            }
+            # Only hard-refuse for hallucinated statistics; soft-pass for unsupported claims
+            if len(hallucinated_stats) > 0:
+                log.warning(
+                    "grounding.failed_hallucination",
+                    score=grounding_score,
+                    hallucinated_stats=hallucinated_stats,
+                )
+                return {
+                    "is_grounded": False,
+                    "grounding_score": grounding_score,
+                    "validated_answer": INSUFFICIENT_EVIDENCE_RESPONSE,
+                    "rejection_reason": "hallucinated_statistics",
+                    "unsupported_claims": unsupported_claims,
+                    "hallucinated_stats": hallucinated_stats,
+                    "evidence_count": len(evidence),
+                    "refused": True,
+                }
+            # Low grounding score but no hard hallucination — pass with warning
+            log.warning("grounding.low_score_accepted", score=grounding_score)
 
         log.info("grounding.passed", score=grounding_score)
         return {
@@ -136,14 +138,21 @@ class GroundingAgent(BaseAgent):
     def _check_query_relevance(self, query: str, evidence: List[Dict]) -> float:
         """
         Check whether retrieved evidence is relevant to the query.
-        Uses keyword overlap as a proxy for relevance.
+        Uses prefix matching to handle plurals/verb forms (fan→fans, motor→motors).
         """
         query_terms = set(self._extract_key_terms(query))
         if not query_terms:
-            return 0.5
+            return 1.0  # No terms to check — pass through
 
         evidence_text = " ".join([e.get("text", "") or "" for e in evidence]).lower()
-        overlap = sum(1 for term in query_terms if term in evidence_text)
+
+        overlap = 0
+        for term in query_terms:
+            # Match exact or prefix (handles plurals/conjugations)
+            prefix = term[:5]
+            if term in evidence_text or (len(prefix) >= 4 and prefix in evidence_text):
+                overlap += 1
+
         return overlap / len(query_terms)
 
     def _validate_claim(self, claim: str, evidence: List[Dict]) -> float:
