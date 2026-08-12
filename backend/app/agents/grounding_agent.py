@@ -138,19 +138,23 @@ class GroundingAgent(BaseAgent):
     def _check_query_relevance(self, query: str, evidence: List[Dict]) -> float:
         """
         Check whether retrieved evidence is relevant to the query.
-        Uses prefix matching to handle plurals/verb forms (fan→fans, motor→motors).
+        Uses stem-based matching — compares first 4 chars of each term.
+        fan/fans/fanned all share stem "fan"
         """
         query_terms = set(self._extract_key_terms(query))
         if not query_terms:
-            return 1.0  # No terms to check — pass through
+            return 1.0
 
+        # Build set of 4-char stems from evidence
         evidence_text = " ".join([e.get("text", "") or "" for e in evidence]).lower()
+        evidence_words = re.findall(r'\b[a-z]{3,}\b', evidence_text)
+        evidence_stems = {w[:4] for w in evidence_words}
 
         overlap = 0
         for term in query_terms:
-            # Match exact or prefix (handles plurals/conjugations)
-            prefix = term[:5]
-            if term in evidence_text or (len(prefix) >= 4 and prefix in evidence_text):
+            stem = term[:4]
+            # Match if exact term in evidence OR stem matches any evidence stem
+            if term in evidence_text or stem in evidence_stems:
                 overlap += 1
 
         return overlap / len(query_terms)

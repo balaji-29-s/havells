@@ -200,7 +200,7 @@ class PipelineOrchestrator:
         try:
             agent = TrendAgent(self.db)
             result = await agent.run(
-                input_data={"product_id": state["product_id"]},
+                input_data={"product_id": state["product_id"], "days_back": 365},
                 trace_id=state["trace_id"],
             )
             state["trend_result"] = result

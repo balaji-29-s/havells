@@ -111,7 +111,10 @@ async def get_agent_metrics(
             sql_func.avg(AgentLog.confidence).label("avg_confidence"),
             sql_func.sum(AgentLog.llm_tokens_used).label("total_tokens"),
             sql_func.avg(
-                AgentLog.is_grounded.cast("float")
+                sql_func.case(
+                    (AgentLog.is_grounded == True, 1.0),
+                    else_=0.0
+                )
             ).label("grounding_rate"),
         )
         .where(AgentLog.created_at >= since)

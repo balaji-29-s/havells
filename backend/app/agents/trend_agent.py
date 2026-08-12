@@ -106,7 +106,7 @@ class TrendAgent(BaseAgent):
             metric.moving_avg_7d = ma7[i] if i < len(ma7) else None
             metric.moving_avg_30d = ma30[i] if i < len(ma30) else None
             metric.is_spike = spikes[i] if i < len(spikes) else False
-            metric.spike_magnitude = data["count"] / ma7[i] if (i < len(ma7) and ma7[i] > 0) else None
+            metric.spike_magnitude = data["count"] / ma7[i] if (i < len(ma7) and ma7[i] is not None and ma7[i] > 0) else None
             metric.trend_direction = trend_dir
             metric.trend_velocity = velocity
             metrics_saved += 1
@@ -188,7 +188,7 @@ class TrendAgent(BaseAgent):
 
         spikes = []
         for i, value in enumerate(series):
-            if ma[i] is None:
+            if value is None or ma[i] is None:
                 spikes.append(False)
                 continue
             spikes.append(value > ma[i] + threshold)

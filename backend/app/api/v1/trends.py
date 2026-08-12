@@ -33,7 +33,21 @@ async def get_trends(
     days: int = Query(30, ge=7, le=365),
     db: AsyncSession = Depends(get_db),
 ) -> List[TrendDataPoint]:
-    since = datetime.utcnow().date() - timedelta(days=days)
+    # Get the actual date range of available data for this product
+    # Then filter to last `days` from the most recent data point
+    from sqlalchemy import func as sql_func
+    max_date_result = await db.execute(
+        select(sql_func.max(TrendMetric.metric_date)).where(
+            TrendMetric.product_id == product_id,
+            TrendMetric.period == "daily",
+            TrendMetric.theme_id.is_(None),
+        )
+    )
+    max_date = max_date_result.scalar()
+    if max_date is None:
+        return []
+
+    since = max_date - timedelta(days=days)
 
     stmt = (
         select(TrendMetric)

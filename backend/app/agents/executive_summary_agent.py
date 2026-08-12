@@ -265,11 +265,11 @@ class ExecutiveSummaryAgent(BaseAgent):
         return result.scalar_one_or_none()
 
     async def _get_review_stats(self, product_id: str, since: datetime) -> Dict:
+        # Query all processed reviews — date filter removed to support historical data
         stmt = select(Review).where(
             Review.product_id == product_id,
             Review.status == ReviewStatus.PROCESSED,
             Review.is_spam == False,
-            Review.review_date >= since,
         )
         result = await self.db.execute(stmt)
         reviews = result.scalars().all()
